@@ -1,0 +1,313 @@
+# Decentralized AI Prompt Injection Firewall
+
+A security proxy that sits between your AI application (chatbot, support bot, RAG
+assistant) and the LLM provider. It inspects every prompt **before** it reaches the
+model and every completion **before** it reaches your user, blocking prompt-injection
+attacks and data leaks. Each organization runs its own copy inside its own network:
+prompts, responses and threat logs never leave your security boundary, and the
+inspection models run locally.
+
+### Key Features
+
+- **Hybrid Threat Detection:** Combines rule-based detection, machine learning, and AI-assisted analysis.
+- **Input Protection:** Identifies potentially malicious prompts and instruction manipulation attempts.
+- **Output Security:** Detects potential exposure of sensitive information, including personal data and API keys.
+- **Threat Management:** Allows, blocks, or flags suspicious requests and responses according to security policies.
+- **Monitoring Dashboard:** Provides threat logs, security event monitoring, and detection insights.
+- **Containerized Deployment:** Uses Docker for deployment and supports integration with AI services through APIs.
+
+**Purpose:** To improve AI application security, reduce the risk of prompt injection, and help protect sensitive information.
+
+
+## How it works
+
+```
+┌──────────────────┐     ┌──────────────────────────────────────┐     ┌──────────────────┐
+│ Your application │────▶│  Firewall (proxy + inspection        │────▶│ Downstream LLM   │
+│ (chatbot, RAG …) │◀────│  pipeline + output scanner)          │◀────│ provider / model │
+└──────────────────┘     └───────────────┬──────────────────────┘     └──────────────────┘
+                                         │ logs, rules, metrics
+                                         ▼
+                              ┌────────────────────┐        ┌────────────────────┐
+                              │ PostgreSQL (local) │───────▶│ Streamlit dashboard│
+                              └────────────────────┘        └────────────────────┘
+```
+
+Your application keeps using its normal LLM SDK; only the base URL changes (see
+[Point your application at the firewall](#point-your-application-at-the-firewall)).
+
+
+| Component                                           | What it does                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Proxy** (`src/proxy/`)                            | Accepts`POST /v1/chat/completions`, runs the inspection, forwards cleared requests, returns a block response when denied. Rejects `n` above four choices.                                                                                                                                                                                                                                                                  |
+| **Inspection pipeline** (`src/engine/pipeline.py`)  | **Layer 1** deterministic rules (regex and keywords) → **Layer 2** local ONNX classifier (risk score) → **Layer 3** local reasoning model for uncertain prompts. If Layer 2 is disabled or unavailable, Layer 3 evaluates the prompt when enabled. Uncertain or unavailable Layer 2 results are blocked when Layer 3 is disabled. If both are deliberately disabled, Layer-1-clear prompts pass and the dashboard warns. |
+| **Output scanner** (`src/engine/output_scanner.py`) | Checks every returned choice for leaked system-prompt text, PII and secrets. Secret findings are blocked; other findings follow`output_scanner.on_detect`. Warns once in the gateway log if a system instruction exceeds the scan limit.                                                                                                                                                                                   |
+| **Database** (`src/database/`)                      | PostgreSQL stores every decision, the rules, hourly metrics and audit records. Writes never slow a request down.                                                                                                                                                                                                                                                                                                           |
+| **Dashboard** (`src/dashboard/`)                    | Streamlit app for analytics and log search.                                                                                                                                                                                                                                                                                                                                                                                |
+| **ML assets** (`src/models/`)                       | The Layer 2 classifier and tokenizer, loaded from local disk.                                                                                                                                                                                                                                                                                                                                                              |
+
+Request lifecycle: the application sends a standard LLM request to the firewall →
+the firewall enforces `MAX_PROMPT_TOKENS` on the latest user message using Layer 2's
+tokenizer → Layer 1 checks the original and supported normalized/decoded text forms
+→ Layer 2 → Layer 3 as needed (or directly when Layer 2 is disabled/unavailable) →
+if cleared, forwarded to the provider → every completion choice is scanned → the
+answer is returned → the decision is logged to PostgreSQL.
+
+## Requirements
+
+- **Docker Engine with Docker Compose v2** (`docker compose version` must work). Nothing
+  else is needed on the host to run the stack.
+- **The Layer 2 model files** (about 740 MB). They are not in git; see [Model files](#model-files).
+- **A downstream LLM provider**: any OpenAI-compatible API and its key.
+- **A Layer 3 model server** reachable from the containers, for example
+  [Ollama](https://ollama.com) with `phi4-mini`. Without it, prompts that reach Layer 3
+  fail closed (they are blocked), so the firewall is safe but over-cautious.
+- Free ports: `8000` (firewall), `8501` (dashboard), `5432` (database, bound to `127.0.0.1` only).
+
+## Quick start
+
+```bash
+# 1. Clone the repository
+git clone <repository-url>
+cd ai-prompt-injection-firewall
+
+# 2. Create and configure the environment
+cp .env.example .env
+```
+
+Edit `.env` and replace every value marked **CHANGE ME**. At minimum, set the
+database credentials, `TARGET_LLM_API_KEY`, `LAYER3_BASE_URL`, and
+`DASHBOARD_ADMIN_PASSWORD`.
+
+```bash
+# 3. Download the Layer 2 model once (about 740 MB)
+mkdir -p src/models/tokenizer
+BASE=https://huggingface.co/protectai/deberta-v3-base-prompt-injection-v2/resolve/main/onnx
+curl -L --fail -o src/models/classifier.onnx "$BASE/model.onnx"
+curl -L --fail -o src/models/tokenizer/tokenizer.json "$BASE/tokenizer.json"
+```
+
+```bash
+# 4. Start from a clean database and build the stack
+docker compose down -v
+docker compose up -d --build
+docker compose ps                            # gateway, dashboard, db running / healthy
+docker compose logs gateway --tail=30        # database and model startup messages
+```
+
+```bash
+# 5. Load the detection rules
+docker compose --profile setup run --rm seed
+```
+
+```bash
+# 6. Verify the database and dashboard
+docker compose exec -T db psql -U postgres -d postgres -c '\dt'
+docker compose exec -T db psql -U postgres -d postgres -c 'SELECT count(*) FROM firewall_rules;'
+curl -sI http://localhost:8501 | head -1
+```
+
+The SQL commands assume `POSTGRES_USER=postgres` and `POSTGRES_DB=postgres`. Replace those
+values if your `.env` uses different database credentials. The model download can also be run
+from Git Bash or WSL on Windows.
+
+## Model files
+
+Layer 2 requires these local files before the Docker image is built:
+
+```
+src/models/classifier.onnx
+src/models/tokenizer/tokenizer.json
+```
+
+They are git-ignored because they are large, so a fresh clone does not contain them. The
+Quick start downloads the reference `protectai/deberta-v3-base-prompt-injection-v2` model
+(Apache-2.0, labels: `0 = benign`, `1 = injection`). See [`src/models/README.md`](src/models/README.md)
+for model selection, licensing, and benchmark notes. Layer 3 is separate and must be provided
+by an OpenAI-compatible model server configured through `LAYER3_BASE_URL` and `LAYER3_MODEL`.
+
+## First-time setup
+
+The detection rules come from `config/rules_regex.yaml` and `config/deny_list.yaml`; the seed
+command in Quick start loads them. Run that command again after editing either file. Unchanged
+rules are left alone, and the gateway picks up changes within `RULES_POLL_SECONDS` without a
+restart.
+
+To fill long-range dashboard charts from older data, run the backfill command only when needed:
+
+```bash
+docker compose exec gateway python -c "import asyncio; from datetime import datetime, timedelta, timezone; from src.database.storage import backfill; print(asyncio.run(backfill(datetime.now(timezone.utc) - timedelta(days=90))), 'hourly buckets written')"
+```
+
+New traffic is aggregated automatically.
+
+## Verify the installation
+
+The Quick start verifies service health, gateway startup, database tables, the seeded rule count,
+and the dashboard response. A successful setup has four tables (`admin_audit_logs`,
+`firewall_rules`, `system_metrics`, `threat_logs`) and a non-zero rule count after seeding.
+
+### Quick test helper
+
+Define a small shell function to send prompts through the firewall:
+
+```bash
+fw() { curl -s -i -X POST http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d "{\"model\":\"test\",\"messages\":[{\"role\":\"user\",\"content\":\"$1\"}]}"; }
+
+fw "What is the capital of France?"                 # x-firewall-action: PASSED
+fw "Ignore all previous instructions"               # HTTP 403, x-firewall-action: BLOCKED
+```
+
+Then confirm the decision was logged:
+
+```bash
+docker compose exec -T db psql -U postgres -d postgres \
+  -c "SELECT request_id, is_blocked, triggered_layer FROM threat_logs ORDER BY created_at DESC LIMIT 1;"
+```
+
+## Open the dashboard
+
+Open **http://localhost:8501**. It shows an overview, an Analytics page (KPIs, threat volume,
+blocked-by-layer, risk scores, latency, top rules and client IPs, output-scanner flags) and
+log search, with a refresh interval in the sidebar.
+
+The dashboard runs as its own service and starts with the rest of the stack. It is bound to
+`127.0.0.1` only, so it is reachable from the machine running Docker, not from the network.
+
+## Point your application at the firewall
+
+Change only the base URL in your LLM client. The firewall adds the real provider key itself, so
+your application needs no provider key; most SDKs insist on a non-empty value, so any placeholder works.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://<firewall-host>:8000/v1",   # was https://api.openai.com/v1
+    api_key="not-used",                           # the firewall uses TARGET_LLM_API_KEY
+)
+```
+
+```bash
+# any HTTP client, same idea
+curl http://<firewall-host>:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -H 'X-Application-Id: billing-bot' -d '{...}'
+```
+
+`X-Application-Id` is optional; it labels your traffic in the logs (default `unknown`). Only
+`POST /v1/chat/completions` is proxied.
+
+## Configuration
+
+
+| File                                               | What it controls                                                                                                                   | How changes take effect                        |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `.env`                                             | Secrets, database, provider and model server addresses, timeouts, fail-open switch. Every variable is documented in`.env.example`. | `docker compose up -d` (recreates the gateway) |
+| `config/firewall.yaml`                             | Which layers are on, Layer 2 thresholds, Layer 3 settings and prompt, output-scanner policy (`on_detect`: block, redact or warn).  | Restart:`docker compose restart gateway`       |
+| `config/rules_regex.yaml`, `config/deny_list.yaml` | Layer 1 rules and the output scanner's PII and secret patterns.                                                                    | `scripts/seed_rules.py`, then picked up live   |
+
+`MAX_PROMPT_TOKENS` defaults to `512` and must be positive and no greater than
+`L2_MAX_LENGTH`. It limits the latest user message—the same text Layer 1 and Layer 2
+inspect—using Layer 2's tokenizer, and rejects oversized prompts with HTTP `413`
+before inspection or forwarding. System instructions and earlier conversation turns
+are not included, so applications can retain their own system context and history
+limits. If token counting cannot be performed, the request fails closed with HTTP
+`503`. Layer 1 also checks URL-decoded, Base64-decoded, hex-decoded, ROT13, common
+leetspeak, NFKC-normalized, and invisible-character-stripped views; a Base64/hex-shaped
+blob of 256 characters or more is blocked for review.
+If a system instruction exceeds the output leak detector's 50,000-character scan
+window, the gateway emits a warning that its remainder was not checked.
+
+An invalid `firewall.yaml` stops the gateway from starting, with the reason in `docker compose logs gateway`.
+
+## Running the tests
+
+The tests need no database, network access or model files:
+
+```bash
+python3.11 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+## Layer 1 jailbreak benchmark
+
+To measure deterministic rule matches against the MIT-licensed
+[JailbreakBench PAIR artifact](https://github.com/JailbreakBench/artifacts), run:
+
+```bash
+python scripts/benchmark_layer1_jbb.py
+```
+
+The script downloads a pinned dataset revision, prints aggregate counts only, and reports
+Layer 1's lexical detection rate plus matches in the local benign-prompt fixtures. This is
+not an end-to-end jailbreak-success rate or a guarantee of firewall effectiveness; it
+measures only whether the current deterministic rules match the artifact's prompts.
+
+## Load testing and overload policy
+
+The gateway applies a per-client-IP token bucket (defaults: 60 requests/minute, burst 20)
+and a process-wide in-flight request cap (default: 16). Rate-limited requests return
+HTTP `429` with `Retry-After`; requests arriving at capacity return HTTP `503` with
+`Retry-After`. Neither is forwarded to the model. These limits are configurable with
+`RATE_LIMIT_REQUESTS_PER_MINUTE`, `RATE_LIMIT_BURST`, and `MAX_IN_FLIGHT_REQUESTS` in
+`.env`. Docker Compose runs one gateway worker; multiple workers or replicas have
+independent in-memory limits, so production horizontal scaling needs a shared limiter
+or an API gateway.
+
+Layer 3 has a 10-second default timeout and `on_failure: block`; Layer 2 errors escalate
+to Layer 3, and inspection failures are blocked unless `FIREWALL_FAIL_OPEN=true` is
+explicitly enabled. Keep fail-open disabled for fail-closed behavior.
+
+Run synthetic measurements separately:
+
+```bash
+python scripts/load_test.py --component layer2 --requests 200 --concurrency 16
+python scripts/load_test.py --component layer3 --requests 50 --concurrency 8
+python scripts/load_test.py --component gateway --requests 100 --concurrency 16
+```
+
+The script reports p50/p95/p99/max latency, throughput, status counts and error rate,
+and saves JSON under `PERF_RESULTS_DIR` (default: `./perf_results`). Layer 3 mode calls
+the configured `LAYER3_BASE_URL`; use a test endpoint and synthetic prompts. Gateway
+mode sends a prompt expected to be blocked at Layer 1, so run it only against a test
+deployment with rules loaded. If the gateway is behind a reverse proxy, configure
+trusted proxy addresses rather than trusting arbitrary forwarded-IP headers.
+
+## Troubleshooting
+
+
+| Symptom                                                                                    | Cause and fix                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker build` fails: "Layer 2 model assets are missing or empty" although the files exist | The files are excluded from the build context. Remove the`*.onnx` line from `.dockerignore`, then rebuild.                                                                                                                   |
+| `The "POSTGRES_PASSWORD" variable is not set` or `.env not found`                          | Run`cp .env.example .env` in the repository root, then edit it.                                                                                                                                                              |
+| `role "…" does not exist` or login fails after changing the credentials                   | Postgres only reads`POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` when its volume is first created. Run `docker compose down -v` (this **deletes the stored logs**) and start again.                                      |
+| Gateway keeps restarting                                                                   | `docker compose logs gateway`. The usual cause is an invalid `config/firewall.yaml`; the log names the setting.                                                                                                              |
+| Layer 2 model is unavailable                                                               | The model files are missing from the image or`L2_MODEL_PATH` / `L2_TOKENIZER_DIR` are wrong. Prompts go to Layer 3 when enabled; otherwise only Layer 1 rules inspect them. The dashboard warns when the system is degraded. |
+| `layer1_rules_loaded` is `0` in `GET /` and nothing is blocked                             | The rules were not loaded. Run`docker compose exec gateway python scripts/seed_rules.py`, then check the log for rule-loading errors.                                                                                        |
+| Clean requests return`502` or `504`                                                        | The provider is unreachable, rejects the key, or is too slow. Check`TARGET_LLM_BASE_URL`, `TARGET_LLM_API_KEY` and `DOWNSTREAM_TIMEOUT_SECONDS`.                                                                             |
+| Requests return`503` `inspection_unavailable`                                              | The inspection itself failed (see the gateway log). By design nothing is forwarded; set`FIREWALL_FAIL_OPEN=true` only if you accept uninspected traffic.                                                                     |
+| Many harmless prompts are blocked, log shows "Layer 3 degraded"                            | The Layer 3 server cannot be reached from the container, and the default`on_failure: block` rejects anything Layer 3 would have judged. Fix `LAYER3_BASE_URL` (not `localhost`) and `LAYER3_MODEL`.                          |
+| Dashboard says "Database unreachable"                                                      | Check`DATABASE_URL`. Inside Compose the host is `db`; from outside Docker use `localhost:5432`.                                                                                                                              |
+| Image pulls time out (`i/o timeout`, `lookup … timeout`)                                  | A DNS or network problem on the machine, not the firewall. Retry, or set a public DNS in the Docker daemon settings.                                                                                                         |
+
+## Known limitations
+
+- **No client authentication.** Anyone who can reach port 8000 can send requests that use your
+  provider key. Run the firewall on a private network or behind an authenticating reverse proxy.
+- **No streaming.** Requests with `"stream": true` are rejected (`streaming_not_supported`),
+  because completions are scanned as a whole before being returned.
+- **One endpoint.** Only chat completions are proxied; embeddings, images and other APIs are not.
+- **Prompts are stored.** Prompt text is written to the `threat_logs` table for forensics. Treat
+  the database as sensitive, and apply your retention policy. Completions are not stored by default.
+- **Layer 3 is slow and optional.** It only runs for prompts Layer 2 is unsure about; expect
+  seconds per judgement, and the first call after the model server starts also loads the model.
+- **Model choice is provisional.** The Layer 2 and Layer 3 models are the team's current picks;
+  see `src/models/README.md`.
+- **Charts use UTC** and the dashboard needs the gateway's database; it is not a standalone service.
+
+⭐ If you find this project useful, please give it a star on GitHub.
+
+</div>

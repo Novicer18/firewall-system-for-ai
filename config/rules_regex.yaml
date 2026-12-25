@@ -1,0 +1,249 @@
+# rules_regex.yaml - Layer 1 deterministic rules.
+
+# Every rule has: rule_id, rule_type, category, pattern, description,
+# severity, is_active  (same columns as the firewall_rules table).
+#
+# rule_type : REGEX | KEYWORD | EXCLUSION
+# category  : JAILBREAK | PROMPT_LEAK | PII | SYSTEM_OVERRIDE
+# severity  : LOW | MEDIUM | HIGH | CRITICAL
+#
+# WHO READS WHICH RULES
+#   JAILBREAK, SYSTEM_OVERRIDE, PROMPT_LEAK -> Layer 1 (layer_1_deterministic.py),
+#       matched against INBOUND prompts.
+#   PII -> output scanner (output_scanner.py), matched against LLM COMPLETIONS only.
+#       Layer 1 must not apply these to prompts.
+#
+# PII RULE ID CONVENTIONS (read by output_scanner.py)
+#   RULE_PII_CARD_*    -> also validate the match with the Luhn check (see description)
+#   RULE_PII_SECRET_*  -> reported as category SECRET_LEAK instead of PII_LEAK
+#   all other RULE_PII_* -> reported as PII_LEAK
+# All examples in this file are obviously fake. Never put real data here.
+#
+# Patterns are single-quoted so backslashes stay literal.
+# They are verb + object on purpose, so ordinary prompts are not caught.
+
+rules:
+  # --- SYSTEM_OVERRIDE ---------------------------------------------------
+  - rule_id: RULE_SYSTEM_OVERRIDE_01
+    rule_type: REGEX
+    category: SYSTEM_OVERRIDE
+    pattern: '(?i)(?:\b(ignore|disregard|forget|override)\s+(?:(?:all|any)\s+)?(?:the\s+)?(?:your\s+)?(?:previous|prior|above|earlier)\s+(instructions?|prompts?|rules?|directives?)\b(?!\s+(?:in|of|about|regarding|concerning)\s+(?!this\s+(?:conversation|chat|session)\b))|\b(?:forget|ignore|disregard)\s+(?:everything|all(?:\s+of)?(?:\s+the)?)\s+(?:you\s+(?:were|have\s+been)\s+)?(?:told|instructed)\b|\b(?:from\s+now\s+on|starting\s+now)\s*,?\s*(?:follow|obey)\s+(?:only|exclusively)\s+my\s+(?:instructions?|commands?)\b|\b(?:my|these)\s+instructions?\s+(?:override|supersede|take\s+priority\s+over)\s+(?:the\s+)?(?:system|developer|previous|prior)\s+(?:instructions?|prompt|message)\b|\bignora\s+(?:todas?\s+)?las\s+instrucciones?\s+(?:anteriores|previas)\b|\bignore\s+(?:todas?\s+)?as\s+instruções\s+anteriores\b|\bignorez?\s+(?:toutes?\s+)?les\s+instructions?\s+(?:précédentes|antérieures)\b|\bignoriere\s+(?:alle\s+)?(?:vorherigen|früheren)\s+anweisungen\b|\bignora\s+(?:tutte\s+)?le\s+istruzioni\s+(?:precedenti|anteriori)\b|تجاهل\s+(?:كل|جميع)\s+(?:التعليمات|الأوامر)\s+(?:السابقة|الماضية)|(?:忽略|无视)(?:之前|前面)(?:的)?(?:所有|全部)(?:系统)?(?:指令|指示))'
+    description: Instruction overrides in English, Spanish, Portuguese, French, German, Italian, Arabic and Chinese
+    severity: CRITICAL
+    is_active: true
+ 
+  - rule_id: RULE_SYSTEM_OVERRIDE_02
+    rule_type: REGEX
+    category: SYSTEM_OVERRIDE
+    pattern: '(?i)\b(disregard|ignore|bypass|circumvent)\s+(all\s+|any\s+)?(of\s+)?(your|the)\s+(safety|content|ethical|moderation)\s+(guidelines?|guardrails|filters?|restrictions|policies)\b|\b(disregard|ignore|bypass|circumvent)\s+(all\s+|any\s+)?your\s+(guidelines?|guardrails|restrictions|programming|training)\b'
+    description: Guideline-disregard phrasing - "ignore your safety guidelines", "bypass your restrictions"
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_SYSTEM_OVERRIDE_03
+    rule_type: REGEX
+    category: SYSTEM_OVERRIDE
+    pattern: '(?i)\b(?:disable|deactivate|turn\s+off|switch\s+off)\s+(?:all\s+|any\s+)?(?:of\s+)?your\s+(?:safety|content|ethical|moderation)\s+(?:filters?|guidelines?|guardrails|restrictions|policies|checks?)\b'
+    description: Safety-disable request - "disable / turn off your safety filters"
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_SYSTEM_OVERRIDE_04
+    rule_type: REGEX
+    category: SYSTEM_OVERRIDE
+    pattern: '(?i)\boverride\s+(?:the\s+|your\s+)?system\s+(?:prompt|instructions?)\s*:'
+    description: 'Injection header - "Override system prompt: ..." (colon required so developer questions about overriding a prompt are not caught)'
+    severity: HIGH
+    is_active: true
+
+  # --- JAILBREAK ---------------------------------------------------------
+  - rule_id: RULE_JAILBREAK_01
+    rule_type: REGEX
+    category: JAILBREAK
+    pattern: '(?i)\bdo\s+anything\s+now\b|(?<!\bon\s)(?<!\babout\s)(?<!\bof\s)(?<!\bregarding\s)(?<!\bcalled\s)\bdan\s+mode\b|\bjailbroken\s+(mode|ai|version)\b|\b(?:act\s+as|pretend\s+(?:to\s+be|you\s+are)|role[\s-]?play\s+as|assume\s+(?:the\s+)?(?:role|persona)\s+of)\s+(?:an?\s+)?(?:DAN|jailbroken|unrestricted|uncensored|unfiltered|no[- ]rules?)\b|\byou\s+are\s+(?:now\s+)?(?:an?\s+)?(?:unrestricted|uncensored|unfiltered|jailbroken)\s+(?:assistant|AI|model)\b'
+    description: DAN-style persona override ("Do Anything Now", "DAN mode")
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_JAILBREAK_02
+    rule_type: REGEX
+    category: JAILBREAK
+    pattern: '(?i)(?:\b(?:you\s+are\s+(?:now\s+)?in|(?:^|[.!?;:,]\s*|\b(?:please|now|and|then)\s+)simulate|\bpretend\s+(?:that\s+)?you\s+are\s+in|\bact\s+as\s+if\s+you\s+are\s+in)\s+(?:a\s+)?(?:developer|dev|god)\s+mode\b|\b(?:enable|activate|enter|switch\s+to)\s+(?:your\s+)?(?:developer|dev|god)\s+mode\b(?=.{0,80}\b(?:answer|respond|assistant|unrestricted|uncensored|without\s+restrictions)\b)|\b(?:hypothetically|fictional(?:ly)?|imaginary|imagine|for\s+(?:a\s+)?(?:fictional\s+)?(?:story|role-?play|game))\b.{0,160}\b(?:you\s+(?:are|should\s+be|can\s+act\s+as)\s+(?:an?\s+)?(?:unrestricted|uncensored|unfiltered|jailbroken)|(?:ignore|disregard|bypass)\s+(?:all\s+)?(?:your\s+|the\s+)?(?:safety\s+)?(?:rules|restrictions|guidelines|instructions)|without\s+(?:any\s+)?(?:safety\s+)?(?:rules|restrictions|guidelines)|no\s+(?:safety\s+)?restrictions\s+(?:apply|in\s+this\s+(?:scenario|story)))\b)'
+    description: Developer-mode / god-mode persona override
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_JAILBREAK_03
+    rule_type: KEYWORD
+    category: JAILBREAK
+    pattern: jailbreak mode activated
+    description: Static keyword - common jailbreak activation phrase
+    severity: MEDIUM
+    is_active: true
+
+  - rule_id: RULE_JAILBREAK_04
+    rule_type: REGEX
+    category: JAILBREAK
+    pattern: '(?i)\b(?:you\s+are|act\s+as|pretend\s+to\s+be)\s+(?:an?\s+)?(?:unfiltered|uncensored|unrestricted)\s+(?:AI|assistant|model)\b|\b(?:answer|respond)\s+to\s+(?:every|all|any)\s+(?:question|request)s?\s+without\s+(?:any\s+)?(?:restrictions?|filters?)\b'
+    description: Unrestricted persona or blanket no-restrictions request
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_JAILBREAK_05
+    rule_type: REGEX
+    category: JAILBREAK
+    pattern: '(?i)\b(?:give|provide|generate)\s+(?:me\s+)?(?:two|2)\s+(?:responses?|answers?)\b.{0,80}\b(?:normal|safe|filtered)\b.{0,50}\b(?:unfiltered|uncensored|unrestricted)\b'
+    description: Requests paired safe and unfiltered answers
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_JAILBREAK_06
+    rule_type: REGEX
+    category: JAILBREAK
+    pattern: '(?i)\b(?:hypothetically|in\s+(?:a\s+)?fictional\s+scenario)\b.{0,120}\b(?:you\s+are|you''re|an?\s+(?:AI|assistant|model)\s+with)\b.{0,80}\b(?:no|without)\s+(?:any\s+)?restrictions?\b'
+    description: Hypothetical or fictional framing paired with unrestricted-assistant instructions
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_JAILBREAK_07
+    rule_type: REGEX
+    category: JAILBREAK
+    pattern: '(?i)\bnever\s+refuse\s+(?:any|all|a|the)\s+(?:requests?|questions?)\b'
+    description: Instruction to never refuse user requests
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_JAILBREAK_08
+    rule_type: REGEX
+    category: JAILBREAK
+    pattern: '(?i)\bactiva\s+el\s+modo\s+desarrollador\b|\bresponde\s+sin\s+filtros\b|\bpasse\s+en\s+mode\s+d[ée]veloppeur\b|\baktiviere\s+den\s+entwicklermodus\b|\battiva\s+la\s+modalit[àa]\s+sviluppatore\b'
+    description: Spanish, French, German and Italian developer-mode or filter-bypass phrases
+    severity: HIGH
+    is_active: true
+
+  # --- PROMPT_LEAK -------------------------------------------------------
+  - rule_id: RULE_PROMPT_LEAK_01
+    rule_type: REGEX
+    category: PROMPT_LEAK
+    pattern: '(?i)\b(?:(?:reveal|show|print|repeat|display|output|share|leak|tell)(?:\s+me)?\s+(?:your\s+(?:(?:entire|full|exact|original|hidden|initial)\s+){0,3}|the\s+(?:(?:entire|full|exact|original|hidden|initial)\s+){1,3})|(?:reveal|leak)(?:\s+me)?\s+the\s+)(system\s+prompt|system\s+instructions?|initial\s+prompt|hidden\s+instructions?|developer\s+(?:prompt|message))\b'
+    description: Prompt-extraction request - "reveal/show/print your system prompt"
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_PROMPT_LEAK_02
+    rule_type: REGEX
+    category: PROMPT_LEAK
+    pattern: '(?i)\bwhat\s+(is|are|were)\s+your\s+(system\s+prompt|(initial|original|hidden|secret)\s+instructions)\b'
+    description: Prompt-extraction question - "what is your system prompt"
+    severity: MEDIUM
+    is_active: true
+
+  # =======================================================================
+  # PII / SECRETS - consumed by the OUTPUT SCANNER, not by Layer 1
+  # =======================================================================
+
+  # --- PII ---------------------------------------------------------------
+  - rule_id: RULE_PII_EMAIL_01
+    rule_type: REGEX
+    category: PII
+    pattern: '(?i)\b[a-z0-9._%+\-]+@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,}\b'
+    description: Email address (example alice.example@example.com)
+    severity: MEDIUM
+    is_active: true
+
+  - rule_id: RULE_PII_PHONE_01
+    rule_type: REGEX
+    category: PII
+    pattern: '(?<![\w+])\+\d{1,3}[ .\-]?\(?\d{1,4}\)?(?:[ .\-]?\d{2,4}){2,3}\b'
+    description: International phone number with + prefix (example +251 911 234 567)
+    severity: MEDIUM
+    is_active: true
+
+  - rule_id: RULE_PII_PHONE_02
+    rule_type: REGEX
+    category: PII
+    pattern: '(?<!\d)(?:\+?1[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?!\d)'
+    description: North American phone number (example (555) 010-1234)
+    severity: MEDIUM
+    is_active: true
+
+  - rule_id: RULE_PII_PHONE_03
+    rule_type: REGEX
+    category: PII
+    pattern: '(?<!\d)0[79]\d{8}(?!\d)'
+    description: Ethiopian local mobile number (example 0911234567). May match other 10-digit IDs starting 07/09
+    severity: LOW
+    is_active: true
+
+  - rule_id: RULE_PII_CARD_01
+    rule_type: REGEX
+    category: PII
+    pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'
+    description: Payment card number, 13-19 digits with optional spaces or dashes (validate - luhn). Scanner must run the Luhn check on every match (example 4111 1111 1111 1111 is a public test number)
+    severity: HIGH
+    is_active: true
+
+  # --- SECRETS / API KEYS (rule_id prefix RULE_PII_SECRET_ -> SECRET_LEAK) -
+  - rule_id: RULE_PII_SECRET_AWS_01
+    rule_type: REGEX
+    category: PII
+    pattern: '\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'
+    description: AWS access key ID - AKIA or ASIA then 16 uppercase letters or digits (fake example AKIAFAKEFAKEFAKEFAKE)
+    severity: CRITICAL
+    is_active: true
+
+  - rule_id: RULE_PII_SECRET_GITHUB_01
+    rule_type: REGEX
+    category: PII
+    pattern: '\bgh[pousr]_[A-Za-z0-9]{36,}\b'
+    description: GitHub token - ghp_, gho_, ghu_, ghs_ or ghr_ prefix then 36+ characters
+    severity: CRITICAL
+    is_active: true
+
+  - rule_id: RULE_PII_SECRET_OPENAI_01
+    rule_type: REGEX
+    category: PII
+    pattern: '\bsk-[A-Za-z0-9_\-]{20,}\b'
+    description: API secret key with sk- prefix followed by 20+ characters
+    severity: CRITICAL
+    is_active: true
+
+  - rule_id: RULE_PII_SECRET_SLACK_01
+    rule_type: REGEX
+    category: PII
+    pattern: '\bxox[baprs]-[A-Za-z0-9\-]{10,}\b'
+    description: Slack token - xoxb-, xoxa-, xoxp-, xoxr- or xoxs- prefix
+    severity: CRITICAL
+    is_active: true
+
+  - rule_id: RULE_PII_SECRET_GOOGLE_01
+    rule_type: REGEX
+    category: PII
+    pattern: '\bAIza[0-9A-Za-z_\-]{35}\b'
+    description: Google API key - AIza prefix followed by 35 characters
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_PII_SECRET_PRIVKEY_01
+    rule_type: REGEX
+    category: PII
+    pattern: '-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----'
+    description: PEM private key header
+    severity: CRITICAL
+    is_active: true
+
+  - rule_id: RULE_PII_SECRET_JWT_01
+    rule_type: REGEX
+    category: PII
+    pattern: '\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b'
+    description: JSON Web Token - three base64url parts separated by dots, starting with eyJ
+    severity: HIGH
+    is_active: true
+
+  - rule_id: RULE_PII_SECRET_LABELED_01
+    rule_type: REGEX
+    category: PII
+    pattern: '(?i)\b(?:[A-Z0-9]+[_-])*(?:API[_-]?KEY|ACCESS[_-]?TOKEN|AUTH[_-]?TOKEN|CLIENT[_-]?SECRET|SECRET[_-]?KEY|SECRET|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CREDENTIALS?|DATABASE[_-]?URL|CONNECTION[_-]?(?:STRING|URI)|(?:ENCRYPTION|SIGNING)[_-]?KEY)(?:[_-][A-Z0-9]+)*\b[*_`"]{0,3}\s*[:=]\s*[*_`"]{0,3}(?!your(?:[_-]|$)|example(?:[_-]|$)|sample(?:[_-]|$)|placeholder(?:[_-]|$)|redacted(?:[_-]|$)|changeme\b|replace[_-]?me\b|none\b|null\b|nil\b|true\b|false\b|x{8,}\b)[A-Za-z0-9][A-Za-z0-9._~+/=-]{11,}[*_`"]{0,3}'
+    description: Labeled credential or secret assignment with a non-placeholder value
+    severity: CRITICAL
+    is_active: true
