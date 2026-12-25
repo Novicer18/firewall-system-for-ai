@@ -31,7 +31,6 @@ try:
 except ImportError:
     pytest = None
 
-from src.dashboard.components.metrics_cards import render_overview_kpis, render_kpi_cards
 
 
 def _create_log_dict(

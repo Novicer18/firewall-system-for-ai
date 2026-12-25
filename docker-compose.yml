@@ -44,9 +44,6 @@ services:
     ports:
       - "${PROXY_PORT:-8000}:8000"
     volumes:
-      - ./src/engine:/app/src/engine:ro
-      - ./src/proxy:/app/src/proxy:ro
-      - ./src/database:/app/src/database:ro
       - ./config:/app/config:ro
       - firewall_runtime:/app/runtime:ro
     networks:
@@ -75,7 +72,7 @@ services:
       DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:?Set DASHBOARD_ADMIN_PASSWORD in .env}
       FIREWALL_RUNTIME_CONFIG_PATH: /app/runtime/firewall.yaml
       FIREWALL_STATUS_URL: http://gateway:8000/
-    command: ["streamlit", "run", "src/dashboard/app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+    command: ["uvicorn", "src.admin.app:app", "--host", "0.0.0.0", "--port", "8501", "--no-server-header"]
     depends_on:
       db:
         condition: service_healthy
@@ -84,16 +81,12 @@ services:
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
-      - ./src/engine:/app/src/engine:ro
-      - ./src/dashboard:/app/src/dashboard:ro
-      - ./src/database:/app/src/database:ro
       - ./config:/app/config:ro
-      - ./.streamlit:/app/.streamlit:ro
       - firewall_runtime:/app/runtime:rw
     networks:
       - firewall_private
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/api/health', timeout=2)"]
       interval: 15s
       timeout: 5s
       retries: 5

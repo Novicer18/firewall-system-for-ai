@@ -1,69 +1,69 @@
 # ---------------------------------------------------------------------
-# Decentralized AI Prompt Injection Firewall — Gateway image
+# AI Prompt Injection Firewall image (gateway and admin console)
 #
-# Contains the proxy, the inspection pipeline (Layers 1-2 and the output
-# scanner) and the Layer 2 ONNX model. Schema is created at startup by
-# init_schema() — no SQL file is copied.
+# One image runs both services:
+#   gateway    uvicorn src.main:app        (proxy and inspection, port 8000)
+#   dashboard  uvicorn src.admin.app:app   (admin console, port 8501)
 #
-# Air-gapped operation (SRS 2.4 / 9.4): everything the gateway needs to
-# inspect traffic is baked into this image. Nothing is downloaded when the
-# container starts.
+# Air-gapped operation: everything needed to inspect traffic is inside the
+# image and nothing is downloaded at start. Node is used only to build the
+# console; it is not part of the final image.
 #
-# Layer 3 is the exception: its reasoning model runs OUTSIDE this container.
-# The gateway only calls it over HTTP at LAYER3_BASE_URL (set in .env). Note
-# that "localhost" inside the container is the container itself, so point
-# LAYER3_BASE_URL at an address the container can reach (e.g. the model
-# server's host or LAN address), not at http://localhost:11434/v1.
+# Layer 3 is the exception: its model runs OUTSIDE this container and is
+# called over HTTP at LAYER3_BASE_URL. "localhost" inside the container is
+# the container itself.
 # ---------------------------------------------------------------------
-FROM python:3.11-slim
 
-# No .pyc files; log lines are written immediately (visible in `docker logs`).
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+# --- 1. Build the React console ---------------------------------------
+FROM node:22-alpine AS console
+WORKDIR /ui
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
 
-WORKDIR /app
-
-# Install Python dependencies first so this layer is cached across builds
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Application code (including src/models/), configuration and operational scripts
+# --- 2. Collect application files and fix permissions -----------------
+# Done in a throwaway stage: running chmod in the final image would store a
+# second copy of the 700 MB model.
+FROM python:3.11-slim AS files
+WORKDIR /out
 COPY src/ ./src/
 COPY config/ ./config/
 COPY scripts/ ./scripts/
-COPY .streamlit/ ./.streamlit/
-
-# Fail the build, with a clear message, if the Layer 2 model assets are missing.
-# The model files are git-ignored, so a fresh clone does not have them.
-# `-s` also rejects empty placeholder files.
 RUN set -eu; \
-    missing=""; \
     for f in src/models/classifier.onnx src/models/tokenizer/tokenizer.json; do \
-        if [ ! -s "$f" ]; then missing="$missing $f"; fi; \
+        if [ ! -s "$f" ]; then \
+            echo "ERROR: Layer 2 model file is missing or empty: $f" >&2; \
+            echo "Download it first (see src/models/README.md)." >&2; \
+            exit 1; \
+        fi; \
     done; \
-    if [ -n "$missing" ]; then \
-        echo "ERROR: Layer 2 model assets are missing or empty in the build context:" >&2; \
-        for f in $missing; do echo "  - $f" >&2; done; \
-        echo "Place them there BEFORE running 'docker build' (they are git-ignored)," >&2; \
-        echo "and make sure .dockerignore does not exclude them (e.g. a '*.onnx' rule)." >&2; \
-        echo "See src/models/README.md for how the team shares them." >&2; \
-        exit 1; \
-    fi
+    chmod -R a+rX /out; \
+    mkdir /models; mv src/models/* /models/
 
-# Run as an unprivileged user. The app only reads /app (it writes nothing to
-# disk; logs go to stdout), so the code stays owned by root and read-only to
-# the runtime user. chmod makes sure model files with restrictive host
-# permissions are still readable.
-RUN chmod -R a+rX /app \
+# --- 3. Runtime -------------------------------------------------------
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    ADMIN_STATIC_DIR=/app/web
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
     && groupadd --gid 10001 firewall \
-    && useradd --uid 10001 --gid firewall --no-create-home \
-               --shell /usr/sbin/nologin firewall \
-    && mkdir -p /app/runtime \
+    && useradd --uid 10001 --gid firewall --no-create-home --shell /usr/sbin/nologin firewall
+
+# The model has its own layer, so code changes do not rewrite it.
+COPY --from=files /models/ ./src/models/
+COPY --from=files /out/ ./
+COPY --from=console /ui/dist/ ./web/
+
+RUN mkdir /app/runtime \
     && cp /app/config/firewall.yaml /app/runtime/firewall.yaml \
     && chown -R 10001:10001 /app/runtime
 USER firewall
 
-EXPOSE 8000
+EXPOSE 8000 8501
 
 # start-period is generous: startup loads and warms up the ONNX model.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=60s --retries=3 \

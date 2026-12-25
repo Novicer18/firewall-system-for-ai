@@ -16,12 +16,14 @@ from sqlalchemy import select
 from src.database.connection import AsyncSessionLocal
 from src.database.models import ThreatLog, AdminAuditLog
 from src.database.storage import run_sync
-import importlib
+from src.admin.settings import load_settings as _load_settings, save_settings
 
-config_mod = importlib.import_module("src.dashboard.pages.3_Configuration")
-_load_settings = config_mod._load_settings
-_save_master_setting = config_mod._save_master_setting
-_runtime_config_path = config_mod._runtime_config_path
+
+def _save_master_setting(settings: dict, enabled: bool, admin: str, reason: str) -> None:
+    previous = settings["pipeline"].get("firewall_enabled", True)
+    settings["pipeline"]["firewall_enabled"] = enabled
+    record = {"master_control": {"previous": previous, "current": enabled}, "reason": reason}
+    run_sync(save_settings(settings, admin, master=record))
 
 def send_chat_prompt(prompt: str) -> tuple[int, dict, dict]:
     urls = ["http://gateway:8000/v1/chat/completions", "http://localhost:8000/v1/chat/completions"]

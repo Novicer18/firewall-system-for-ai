@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+/* Dark operations-console palette. System fonts only: the console works offline. */
+@theme {
+  --color-bg: #0b0f14;
+  --color-panel: #11161d;
+  --color-raised: #171e27;
+  --color-line: #232c38;
+  --color-fg: #dbe2ea;
+  --color-muted: #8593a4;
+  --color-accent: #4c9aff;
+  --color-ok: #3fb97f;
+  --color-warn: #e5a23b;
+  --color-high: #f0763c;
+  --color-crit: #ef4f5f;
+}
+
+html { color-scheme: dark; }
+body { @apply bg-bg text-fg text-[13px] antialiased; }
+*:focus-visible { @apply outline-2 outline-offset-1 outline-accent; }
+table { font-variant-numeric: tabular-nums; }

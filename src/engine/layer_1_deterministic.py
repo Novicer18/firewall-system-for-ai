@@ -192,11 +192,15 @@ class Layer1Engine:
         """
         if not text:
             return ""
-        normalized = unicodedata.normalize("NFKC", text)
-        normalized = "".join(
-            char for char in normalized
-            if unicodedata.category(char) != "Cf"
-        )
+        # ASCII is already NFKC and has no format (Cf) characters, so the
+        # per-character scan is only needed for non-ASCII text.
+        if text.isascii():
+            normalized = text
+        else:
+            normalized = "".join(
+                char for char in unicodedata.normalize("NFKC", text)
+                if unicodedata.category(char) != "Cf"
+            )
         return re.sub(r"\s+", " ", normalized).strip()
 
     @classmethod
@@ -214,11 +218,11 @@ class Layer1Engine:
                 variants.append(value)
 
         add(normalized)
-        spaced_invisibles = cls._normalize("".join(
-            " " if unicodedata.category(char) == "Cf" else char
-            for char in unicodedata.normalize("NFKC", text)
-        ))
-        add(spaced_invisibles)
+        if not text.isascii():
+            add("".join(
+                " " if unicodedata.category(char) == "Cf" else char
+                for char in unicodedata.normalize("NFKC", text)
+            ))
         add(normalized.translate(_LOOKALIKE_TRANSLATION))
 
         for decoder in (unquote, unquote_plus):

@@ -52,10 +52,10 @@ def main():
 
     # Ensure rules are loaded and master firewall is ON for testing
     run_sync(layer1_engine.load_rules())
-    import importlib
-    cfg_page = importlib.import_module("src.dashboard.pages.3_Configuration")
-    settings = cfg_page._load_settings()
-    cfg_page._save_master_setting(settings, True, "admin", "Ensuring ON for layer audit")
+    from src.admin import settings as admin_settings
+    settings = admin_settings.load_settings()
+    settings["pipeline"]["firewall_enabled"] = True
+    run_sync(admin_settings.save_settings(settings, "admin", master={"reason": "Ensuring ON for layer audit"}))
     time.sleep(1.5)
 
     cfg = get_pipeline_config()

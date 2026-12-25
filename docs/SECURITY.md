@@ -8,8 +8,8 @@ how each promise was checked, and, just as important, what it does **not**
 protect against. Every claim points to a command, a file or a test, so any
 teammate can repeat the check (section 6).
 
-> **Read section 3 before deploying.** The dashboard's read-only pages have no
-> login and show raw prompts. Network controls are required.
+> **Read section 3 before deploying.** The console shows raw prompts and uses one
+> shared password over plain HTTP. Network controls are required.
 
 ## Contents
 
@@ -30,7 +30,7 @@ The firewall runs as three containers on **your** host or private network:
 | Service | Role | Port (container) |
 |---------|------|------------------|
 | `gateway` | Inline proxy: Layer 1 (regex/keywords), Layer 2 (ONNX classifier), Layer 3 (local LLM judge), output scanner | 8000 |
-| `dashboard` | Streamlit admin UI: analytics, threat logs, configuration | 8501 |
+| `dashboard` | Admin API and React console: events, analytics, rules, settings | 8501 |
 | `db` | PostgreSQL: threat logs, rules, metrics, admin audit log | 5432 |
 
 **Trusted:** the host, the Docker daemon, and the people who can reach the
@@ -66,17 +66,8 @@ Nothing else. Layer 2 loads its model and tokenizer from local files
 | No other HTTP/socket client in the code | `V1`: search of `src/` and `scripts/` for HTTP clients; only `forwarder.py` and `layer_3_evaluator.py` appear | `<<FILL: pass/fail + date>>` |
 | No model or data download at runtime | `V2`: search for download helpers; the Dockerfile's `pip install` is **build time only** | `<<FILL>>` |
 | No telemetry or analytics packages installed | `V3`: package list inside the running containers | `<<FILL>>` |
-| Streamlit usage statistics are off | `V4`: `streamlit config show` inside the dashboard container prints `gatherUsageStats = false` | `<<FILL>>` |
 | Nothing else is contacted while running | `V5`: list of established connections from the gateway and dashboard containers | `<<FILL>>` |
 | Works with the internet disabled | Air-gapped run in the clean-environment deploy test: `<<FILL: link to P4's W3 Wed PR>>`. Only the downstream provider call failed (clean request returned 502/504); blocking, logging and the dashboard all worked. Repeat with `V6`. | `<<FILL>>` |
-
-> **Streamlit configuration pitfall.** Streamlit reads `.streamlit/config.toml`
-> from the **working directory** of the process, not from the folder of the
-> script. The project keeps its file at `src/dashboard/.streamlit/config.toml`,
-> so with `streamlit run src/dashboard/app.py` started from `/app` that file
-> may not be read. `V4` checks the value that is really in effect. If it prints
-> `true`, set `STREAMLIT_BROWSER_GATHER_USAGE_STATS=false` in the dashboard
-> service's `environment:` in `docker-compose.yml`, then re-run `V4`.
 
 > **Layer 3 must stay local.** `LAYER3_BASE_URL` has to point at a model server
 > you run yourself (for example Ollama on the same host). If it is pointed at a
@@ -148,7 +139,7 @@ ID in the database; the format is implemented in
 |------|----------------|-------|
 | Database port | Bound to `127.0.0.1:5432` (host-local), or not published at all | `V18` |
 | Gateway port 8000 | Published for your applications. **Restrict who can reach it** (section 4) | `V18` |
-| Dashboard port 8501 | Published. **Has no login on read-only pages. Never expose it to an untrusted network** (section 3) | `V18` |
+| Dashboard port 8501 | Published on `127.0.0.1` only. Every page needs a sign-in, over plain HTTP (section 3) | `V18` |
 | Runtime config volume | Mounted **read-write** in `dashboard`, **read-only** in `gateway` | `V19` |
 | Containers run as non-root | `id -u` is not `0` in `gateway` and `dashboard` | `V20` |
 | All three services share one private Compose network | Only the ports above are reachable from outside the host | `V18` |
@@ -162,7 +153,7 @@ protection that does not exist.
 
 | # | Limit | Why it matters | What to do |
 |---|-------|----------------|-----------|
-| L1 | **The read-only dashboard pages (Analytics, Threat Logs) have no login.** Anyone who can reach port 8501 can read them. | The Threat Logs page shows **raw prompts and completions** and supports CSV/JSON export. | Network controls are **required**: put an authenticating reverse proxy in front (section 4.1) and never publish 8501 to an untrusted network. |
+| L1 | **The console uses HTTP on localhost.** Every page and API call needs a signed-in session (HttpOnly, SameSite=Strict cookie, lockout after 5 wrong passwords), but nothing encrypts the connection. | Exposing port 8501 beyond the machine would send the password and prompts in clear text. | Keep it bound to `127.0.0.1`, or put it behind a TLS reverse proxy. |
 | L2 | **The configuration page uses one shared password** (`DASHBOARD_ADMIN_PASSWORD`) plus a typed-in admin name. | There are no per-user accounts, and the name in `admin_audit_logs.admin_user` is **self-declared, not authenticated**. Anyone who knows the password can disable layers or edit rules. Changes are audited, but the audit cannot prove who made them. | Use a long random password, rotate it when staff change, and keep the dashboard behind a real login (L1). |
 | L3 | **No automatic log retention.** `threat_logs` grows without limit. | Raw prompts accumulate indefinitely, which increases breach impact and storage cost. | Delete old rows on a schedule using the manual procedure in [`backup.md`](backup.md) (take a backup first, then recompute metrics). |
 | L4 | **`raw_prompt` and completions can contain personal data** (names, emails, health or financial details, secrets that users pasted). | Logs may fall under GDPR/HIPAA-type rules; exports copy that data to wherever the file goes. | Limit who can open Threat Logs, treat exports as sensitive, define a retention period, and encrypt backups. |
@@ -181,7 +172,7 @@ protection that does not exist.
 
 Do not publish port 8501 directly. Place a reverse proxy (nginx, Caddy,
 Traefik, or an identity-aware proxy such as oauth2-proxy) in front of it that
-provides TLS **and** a login. Minimal nginx example:
+provides TLS, and ideally a second login. Minimal nginx example:
 
 ```nginx
 server {
@@ -195,9 +186,7 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8501;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;     # Streamlit uses websockets
-        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $host;
     }
 }
@@ -284,13 +273,6 @@ for s in gateway dashboard; do
   docker compose exec -T $s pip list 2>/dev/null \
     | grep -iE "sentry|datadog|newrelic|opentelemetry|segment|posthog|mixpanel|analytics" || true
 done
-```
-
-**V4: Streamlit usage statistics are off (the value actually in effect).**
-Expect `gatherUsageStats = false`.
-
-```bash
-docker compose exec -T dashboard streamlit config show | grep -i gatherUsageStats
 ```
 
 **V5: live connections from the running containers** *(Linux host)*. Expect

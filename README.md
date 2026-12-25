@@ -29,7 +29,7 @@ inspection models run locally.
                                          │ logs, rules, metrics
                                          ▼
                               ┌────────────────────┐        ┌────────────────────┐
-                              │ PostgreSQL (local) │───────▶│ Streamlit dashboard│
+                              │ PostgreSQL (local) │───────▶│ Security console   │
                               └────────────────────┘        └────────────────────┘
 ```
 
@@ -43,7 +43,7 @@ Your application keeps using its normal LLM SDK; only the base URL changes (see
 | **Inspection pipeline** (`src/engine/pipeline.py`)  | **Layer 1** deterministic rules (regex and keywords) → **Layer 2** local ONNX classifier (risk score) → **Layer 3** local reasoning model for uncertain prompts. If Layer 2 is disabled or unavailable, Layer 3 evaluates the prompt when enabled. Uncertain or unavailable Layer 2 results are blocked when Layer 3 is disabled. If both are deliberately disabled, Layer-1-clear prompts pass and the dashboard warns. |
 | **Output scanner** (`src/engine/output_scanner.py`) | Checks every returned choice for leaked system-prompt text, PII and secrets. Secret findings are blocked; other findings follow`output_scanner.on_detect`. Warns once in the gateway log if a system instruction exceeds the scan limit.                                                                                                                                                                                   |
 | **Database** (`src/database/`)                      | PostgreSQL stores every decision, the rules, hourly metrics and audit records. Writes never slow a request down.                                                                                                                                                                                                                                                                                                           |
-| **Dashboard** (`src/dashboard/`)                    | Streamlit app for analytics and log search.                                                                                                                                                                                                                                                                                                                                                                                |
+| **Security console** (`src/admin/`, `frontend/`)    | React web app and its admin API: events, analytics, detection rules, IP blocklist, settings and audit log. Sign-in required.                                                                                                                                                                                              |
 | **ML assets** (`src/models/`)                       | The Layer 2 classifier and tokenizer, loaded from local disk.                                                                                                                                                                                                                                                                                                                                                              |
 
 Request lifecycle: the application sends a standard LLM request to the firewall →
@@ -62,7 +62,7 @@ answer is returned → the decision is logged to PostgreSQL.
 - **A Layer 3 model server** reachable from the containers, for example
   [Ollama](https://ollama.com) with `phi4-mini`. Without it, prompts that reach Layer 3
   fail closed (they are blocked), so the firewall is safe but over-cautious.
-- Free ports: `8000` (firewall), `8501` (dashboard), `5432` (database, bound to `127.0.0.1` only).
+- Free ports: `8000` (firewall) and `8501` (dashboard, `127.0.0.1` only). The database is not published.
 
 ## Quick start
 
@@ -144,7 +144,7 @@ New traffic is aggregated automatically.
 ## Verify the installation
 
 The Quick start verifies service health, gateway startup, database tables, the seeded rule count,
-and the dashboard response. A successful setup has four tables (`admin_audit_logs`,
+and the dashboard response. A successful setup has five tables (`admin_audit_logs`, `blocked_clients`,
 `firewall_rules`, `system_metrics`, `threat_logs`) and a non-zero rule count after seeding.
 
 ### Quick test helper
@@ -169,12 +169,41 @@ docker compose exec -T db psql -U postgres -d postgres \
 
 ## Open the dashboard
 
-Open **http://localhost:8501**. It shows an overview, an Analytics page (KPIs, threat volume,
-blocked-by-layer, risk scores, latency, top rules and client IPs, output-scanner flags) and
-log search, with a refresh interval in the sidebar.
+Open **http://localhost:8501** and sign in with any admin name and the
+`DASHBOARD_ADMIN_PASSWORD` from `.env`. The name labels your entries in the audit log.
 
-The dashboard runs as its own service and starts with the rest of the stack. It is bound to
-`127.0.0.1` only, so it is reachable from the machine running Docker, not from the network.
+| Page | What it is for |
+|---|---|
+| Overview | Traffic, block rate, latency and the latest blocked requests |
+| Events | Search, filter and export every decision; open one to see each layer's result |
+| Analytics | Latency, risk scores, top rules, top source addresses, output findings |
+| Detection rules | Add, edit, enable and delete rules |
+| IP blocklist | Block or unblock source addresses |
+| Audit log | Every administrator change |
+| Settings | Master switch, layers, thresholds, output scanner action |
+
+The console runs as its own service, bound to `127.0.0.1` only. It is never served on the
+gateway's port.
+
+### Working on the console
+
+```bash
+python -m uvicorn src.admin.app:app --port 8501   # API (needs the database)
+cd frontend && npm ci && npm run dev               # UI with live reload on :5173
+```
+
+## Deliver to a client machine
+
+Build once, then move the images. The client needs no source code, Node or internet:
+
+```bash
+docker compose build
+docker save ai-prompt-injection-firewall:local postgres:16-alpine | gzip > firewall-images.tar.gz
+# on the client, with docker-compose.yml, config/ and .env next to the archive:
+docker load < firewall-images.tar.gz
+docker compose up -d --no-build
+docker compose --profile setup run --rm seed
+```
 
 ## Point your application at the firewall
 
@@ -306,7 +335,7 @@ trusted proxy addresses rather than trusting arbitrary forwarded-IP headers.
   seconds per judgement, and the first call after the model server starts also loads the model.
 - **Model choice is provisional.** The Layer 2 and Layer 3 models are the team's current picks;
   see `src/models/README.md`.
-- **Charts use UTC** and the dashboard needs the gateway's database; it is not a standalone service.
+- **Charts use UTC** and the console needs the gateway's database; it is not a standalone service.
 
 ⭐ If you find this project useful, please give it a star on GitHub.
 

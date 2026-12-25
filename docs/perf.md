@@ -116,7 +116,7 @@ The included demo seeder defaults to 5,000 rows and supports up to 1,000,000 row
 
 ### Candidate heavy analytics queries
 
-The analytics implementation in `src/dashboard/pages/1_Analytics.py` includes:
+The analytics endpoint (`/api/analytics` in `src/admin/app.py`, queries in `src/database/storage.py`) includes:
 - top matched patterns: filters by timestamp and blocked status, expands `detected_patterns` JSONB arrays, groups and sorts by hit count;
 - scanner flags by category: filters timestamp and `output_flagged`, expands JSONB category arrays, groups and sorts;
 - risk histogram: timestamp filter and grouped computed risk-score bin;
@@ -133,7 +133,7 @@ Capture actual plans for the heaviest queries from the measured large dataset us
 | Scanner flags by category | NOT RECORDED | N/A | `EXPLAIN` absent | **FAIL — evidence missing** |
 | Risk histogram / latency buckets | NOT RECORDED | N/A | `EXPLAIN` absent | **FAIL — evidence missing** |
 
-For browser timings, use a repeatable method (for example, Playwright navigation timing) against the same local URL, browser version, dataset, and warm/cold-cache policy. Report sample count and p50/p95, and separate Streamlit initial page load from subsequent reruns/interactions.
+For browser timings, use a repeatable method (for example, Playwright navigation timing) against the same local URL, browser version, dataset, and warm/cold-cache policy. Report sample count and p50/p95, and separate the console's initial page load from subsequent refreshes.
 
 ## Bottlenecks, missed targets, and recommendations
 

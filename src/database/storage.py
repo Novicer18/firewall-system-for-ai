@@ -559,9 +559,9 @@ async def write_audit_log(
 
 # --- Dashboard data layer (Week 2 Fri, P5) ----------------------------
 #
-# The Streamlit dashboard is synchronous, but the database code is async.
-# run_sync() lets the dashboard call async getters safely, and ttl_cache()
-# stops the dashboard from hitting the database on every page refresh.
+# The console API awaits these getters directly; ttl_cache() stops it from
+# hitting the database on every page refresh. run_sync() is for synchronous
+# callers (currently only the integration tests).
 
 MAX_PAGE_SIZE = 200
 DEFAULT_PAGE_SIZE = 50
@@ -584,8 +584,8 @@ _BUCKET_SQL = {
 # --- 1. run_sync: one long-lived background event loop ----------------
 #
 # Why one loop: asyncpg connections (and so SQLAlchemy's pool) belong to the
-# event loop that created them. Streamlit runs each user's page in its own
-# thread, so every thread must hand its coroutine to the SAME loop. Calling
+# event loop that created them. Synchronous callers may run in several
+# threads, so every thread must hand its coroutine to the SAME loop. Calling
 # asyncio.run() per request would build a new loop each time and break the
 # pool with "attached to a different loop". One loop does not serialise
 # queries: while one waits for PostgreSQL, the loop serves the others.
@@ -607,7 +607,7 @@ def _env_seconds(name: str, default: float) -> float:
 
 
 # Chosen on purpose: below SQLAlchemy's default pool_timeout (30 s), so a stuck
-# call reports OUR TimeoutError, and short enough that a Streamlit page does not
+# call reports OUR TimeoutError, and short enough that a caller does not
 # hang for half a minute. Heavy callers (CSV export) pass a larger timeout.
 DEFAULT_RUN_SYNC_TIMEOUT_S = _env_seconds("DASHBOARD_DB_TIMEOUT_S", 20.0)
 
@@ -671,7 +671,7 @@ def _get_background_loop() -> asyncio.AbstractEventLoop:
 
 
 def run_sync(coro, timeout: float | None = None) -> Any:
-    """Run an async coroutine from synchronous code (Streamlit) and return its result.
+    """Run an async coroutine from synchronous code and return its result.
 
     Usage:  kpis = run_sync(get_kpi_summary(24))
     Every call, from every thread, runs on the one background loop.
@@ -689,7 +689,7 @@ def run_sync(coro, timeout: float | None = None) -> Any:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        pass  # no loop running in this thread: the normal Streamlit case
+        pass  # no loop running in this thread: the normal synchronous case
     else:
         coro.close()
         raise RuntimeError(
@@ -1761,13 +1761,9 @@ async def unblock_client_ip(client_ip: str, admin_user: str) -> bool:
 # =============================================================================
 # Dashboard page queries
 # =============================================================================
-# These used to live inside the Streamlit pages. They are here so that ALL
-# database access is in this module and runs through run_sync().
+# Queries for the security console. ALL database access stays in this module.
 _DASH_RISK_BINS = 10
-_DASH_TOP_N = 10
 _DASH_UNIT = {"hour": literal_column("'hour'"), "day": literal_column("'day'")}
-_DASH_BINS_SQL = literal_column(str(_DASH_RISK_BINS))
-_DASH_LAST_BIN_SQL = literal_column(str(_DASH_RISK_BINS - 1))
 
 
 def _dash_since(hours: int) -> datetime:
@@ -1819,88 +1815,6 @@ async def dashboard_latency_series(hours: int, bucket: str) -> list[dict]:
         }
         for r in rows
     ]
-
-
-async def dashboard_risk_histogram(hours: int) -> list[dict]:
-    index = func.greatest(
-        func.least(
-            func.floor(ThreatLog.risk_score * _DASH_BINS_SQL), _DASH_LAST_BIN_SQL
-        ),
-        0,
-    )
-    stmt = (
-        select(index.label("bin"), ThreatLog.is_blocked, func.count().label("count"))
-        .where(ThreatLog.created_at >= _dash_since(hours))
-        .group_by(index, ThreatLog.is_blocked)
-    )
-    async with AsyncSessionLocal() as session:
-        rows = (await session.execute(stmt)).all()
-    return [
-        {"bin": int(r.bin), "is_blocked": bool(r.is_blocked), "count": int(r.count)}
-        for r in rows
-    ]
-
-
-async def dashboard_top_patterns(hours: int) -> list[dict]:
-    stmt = (
-        select(
-            func.coalesce(ThreatLog.triggered_rule_id, "PATTERN_MATCH").label(
-                "pattern"
-            ),
-            func.count().label("hits"),
-        )
-        .where(
-            ThreatLog.created_at >= _dash_since(hours), ThreatLog.is_blocked.is_(True)
-        )
-        .group_by("pattern")
-        .order_by(func.count().desc())
-        .limit(_DASH_TOP_N)
-    )
-    async with AsyncSessionLocal() as session:
-        rows = (await session.execute(stmt)).all()
-    return [{"pattern": str(r.pattern), "hits": int(r.hits)} for r in rows]
-
-
-async def dashboard_top_clients(hours: int) -> list[dict]:
-    stmt = (
-        select(
-            ThreatLog.client_ip,
-            func.count().label("requests"),
-            func.count().filter(ThreatLog.is_blocked.is_(True)).label("blocked"),
-        )
-        .where(
-            ThreatLog.created_at >= _dash_since(hours), ThreatLog.client_ip.is_not(None)
-        )
-        .group_by(ThreatLog.client_ip)
-        .order_by(func.count().desc())
-        .limit(_DASH_TOP_N)
-    )
-    async with AsyncSessionLocal() as session:
-        rows = (await session.execute(stmt)).all()
-    return [
-        {
-            "client_ip": str(r.client_ip),
-            "requests": int(r.requests),
-            "blocked": int(r.blocked),
-        }
-        for r in rows
-    ]
-
-
-async def dashboard_output_flags(hours: int) -> dict:
-    stmt = (
-        select(ThreatLog.action_taken, func.count().label("count"))
-        .where(
-            ThreatLog.created_at >= _dash_since(hours),
-            ThreatLog.output_flagged.is_(True),
-        )
-        .group_by(ThreatLog.action_taken)
-    )
-    async with AsyncSessionLocal() as session:
-        rows = (await session.execute(stmt)).all()
-    total = sum(int(r.count) for r in rows)
-    by_action = [{"action": str(r.action_taken), "count": int(r.count)} for r in rows]
-    return {"total": total, "by_action": by_action}
 
 
 async def last_master_change() -> dict | None:
